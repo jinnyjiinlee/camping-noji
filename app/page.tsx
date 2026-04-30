@@ -1,67 +1,20 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
+import dynamic from 'next/dynamic';
+import {
+  Spot, Companion,
+  STORAGE_KEY, COMP_KEY, TAGS, REGIONS,
+  DEFAULT_COMPANIONS, SAMPLE_SPOTS,
+  uid, geocode,
+  spotCoords, companionCoords, distanceKm, midpoint,
+  spotMapLinks, naverRouteLink, kakaoRouteLink,
+} from './lib';
 
-type Spot = {
-  id: string;
-  name: string;
-  region: string;
-  address: string;
-  tags: string[];
-  notes: string;
-  updatedAt: number;
-};
-
-type Companion = {
-  id: string;
-  name: string;
-  location: string;
-};
-
-const STORAGE_KEY = 'noji_camping_spots_v1';
-const COMP_KEY = 'noji_camping_companions_v1';
-
-const TAGS = [
-  '무료', '유료', '화장실', '식수', '계곡', '바다', '산',
-  '차박', '텐트', '조용', '뷰맛집', '장박', '진입주의',
-];
-const REGIONS = [
-  '강원', '경기', '인천', '충남', '충북', '대전·세종',
-  '전남', '전북', '광주', '경남', '경북', '부산·울산·대구', '제주',
-];
-
-const DEFAULT_COMPANIONS: Companion[] = [
-  { id: 'c_jongbeom', name: '종범', location: '선릉역' },
-  { id: 'c_jiin',     name: '지인', location: '선릉역' },
-  { id: 'c_seoyoon',  name: '서윤', location: '독립문역' },
-  { id: 'c_yujin',    name: '유진', location: '파주시' },
-  { id: 'c_jiyoung',  name: '지영', location: '태릉입구역' },
-];
-
-const SAMPLE_SPOTS: Omit<Spot, 'id' | 'updatedAt'>[] = [
-  { name: '인제 내린천 자갈밭', region: '강원', address: '강원특별자치도 인제군 기린면 진동리',
-    tags: ['무료', '계곡', '차박', '뷰맛집'],
-    notes: '내린천 일대 자갈밭 노지로 알려진 구간. 수위·낙석 주의. 도착 후 진입로/단속 여부 현지 확인 필수.' },
-  { name: '정선 가리왕산 임도', region: '강원', address: '강원특별자치도 정선군 북평면 숙암리',
-    tags: ['무료', '산', '조용', '진입주의'],
-    notes: '임도형 노지. 4WD 권장. 산림청 출입제한 시기 있음 - 출발 전 산림청 공지 확인.' },
-  { name: '서천 춘장대 해변 인근', region: '충남', address: '충청남도 서천군 서면 도둔리',
-    tags: ['무료', '바다', '차박'],
-    notes: '해변 주차 구역 일부 차박 가능 구간. 성수기 단속 잦음. 화장실은 공용 화장실 이용.' },
-  { name: '평창 청옥산 육백마지기', region: '강원', address: '강원특별자치도 평창군 미탄면 회동리 산1-12',
-    tags: ['유료', '산', '뷰맛집', '텐트'],
-    notes: '고산 풍력단지 인근 야영 명소. 최근 운영 정책 변동 잦음 - 사전 문의 권장.' },
-  { name: '양양 죽도해변 인근', region: '강원', address: '강원특별자치도 양양군 현남면 인구리',
-    tags: ['바다', '차박', '조용'],
-    notes: '서퍼 명소 근처 차박 구간. 새벽 조용함 양호. 쓰레기 반드시 회수.' },
-  { name: '괴산 산막이 옛길 인근', region: '충북', address: '충청북도 괴산군 칠성면 외사리',
-    tags: ['무료', '산', '계곡', '조용'],
-    notes: '도로변 공터형 노지. 진입 좁음. 우천시 진입 비추천.' },
-];
-
-function uid() {
-  return Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
-}
+const MapView = dynamic(() => import('./MapView'), {
+  ssr: false,
+  loading: () => <div style={{ height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--muted)' }}>지도 불러오는 중…</div>,
+});
 
 function loadJSON<T>(key: string): T | null {
   if (typeof window === 'undefined') return null;
@@ -72,40 +25,12 @@ function loadJSON<T>(key: string): T | null {
   } catch { return null; }
 }
 
-function isCoordString(s: string) {
-  return /^-?\d+\.\d+\s*,\s*-?\d+\.\d+$/.test(s.trim());
-}
-
-function mapLinks(spot: Spot) {
-  const q = encodeURIComponent(spot.address);
-  if (isCoordString(spot.address)) {
-    const [lat, lng] = spot.address.split(',').map(x => x.trim());
-    return {
-      kakao: `https://map.kakao.com/link/map/${encodeURIComponent(spot.name)},${lat},${lng}`,
-      naver: `https://map.naver.com/v5/search/${encodeURIComponent(spot.name)}?c=${lng},${lat},15,0,0,0,dh`,
-      tmap:  `tmap://route?goalname=${encodeURIComponent(spot.name)}&goalx=${lng}&goaly=${lat}`,
-    };
-  }
-  return {
-    kakao: `https://map.kakao.com/?q=${q}`,
-    naver: `https://map.naver.com/v5/search/${q}`,
-    tmap:  `tmap://search?name=${q}`,
-  };
-}
-
-function routeLinks(from: string, to: string) {
-  const f = encodeURIComponent(from);
-  const t = encodeURIComponent(to);
-  return {
-    kakao: `https://map.kakao.com/?sName=${f}&eName=${t}`,
-    naver: `https://map.naver.com/p/directions/-/-/-/transit?searchOption=${t}&from=${f}`,
-  };
-}
-
 export default function Page() {
   const [hydrated, setHydrated] = useState(false);
   const [spots, setSpots] = useState<Spot[]>([]);
   const [companions, setCompanions] = useState<Companion[]>([]);
+
+  const [view, setView] = useState<'list' | 'map'>('list');
 
   const [activeRegion, setActiveRegion] = useState('전체');
   const [activeTags, setActiveTags] = useState<Set<string>>(new Set());
@@ -114,7 +39,7 @@ export default function Page() {
 
   const [spotModalOpen, setSpotModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [form, setForm] = useState<Omit<Spot, 'id' | 'updatedAt'>>({
+  const [form, setForm] = useState<Pick<Spot, 'name' | 'region' | 'address' | 'tags' | 'notes'>>({
     name: '', region: '', address: '', tags: [], notes: '',
   });
 
@@ -122,14 +47,14 @@ export default function Page() {
   const [newComp, setNewComp] = useState({ name: '', location: '' });
 
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [geocoding, setGeocoding] = useState(false);
 
   useEffect(() => {
     const s = loadJSON<Spot[]>(STORAGE_KEY);
     setSpots(s ?? []);
     const c = loadJSON<Companion[]>(COMP_KEY);
-    if (c && c.length) {
-      setCompanions(c);
-    } else {
+    if (c && c.length) setCompanions(c);
+    else {
       setCompanions(DEFAULT_COMPANIONS);
       localStorage.setItem(COMP_KEY, JSON.stringify(DEFAULT_COMPANIONS));
     }
@@ -146,7 +71,7 @@ export default function Page() {
 
   function toast(msg: string) {
     setToastMsg(msg);
-    setTimeout(() => setToastMsg(null), 1500);
+    setTimeout(() => setToastMsg(null), 1800);
   }
 
   const filteredSpots = useMemo(() => {
@@ -161,6 +86,33 @@ export default function Page() {
       return true;
     });
   }, [spots, activeRegion, activeTags, searchQuery]);
+
+  const compsWithCoords = useMemo(
+    () => companions.map(c => ({ c, p: companionCoords(c) })).filter((x): x is { c: Companion; p: { lat: number; lng: number } } => !!x.p),
+    [companions],
+  );
+
+  const recommended = useMemo(() => {
+    if (compsWithCoords.length === 0) return [];
+    const scored = filteredSpots
+      .map(s => {
+        const sc = spotCoords(s);
+        if (!sc) return null;
+        const avg = compsWithCoords.reduce((sum, x) => sum + distanceKm(x.p, sc), 0) / compsWithCoords.length;
+        return { spot: s, score: avg };
+      })
+      .filter((x): x is { spot: Spot; score: number } => !!x)
+      .sort((a, b) => a.score - b.score);
+    return scored;
+  }, [filteredSpots, compsWithCoords]);
+
+  const recommendedIds = useMemo(() => recommended.slice(0, 3).map(r => r.spot.id), [recommended]);
+
+  const missingCoords = useMemo(() => {
+    const spotsMissing = spots.filter(s => !spotCoords(s) && s.address.trim()).length;
+    const compsMissing = companions.filter(c => !companionCoords(c) && c.location.trim()).length;
+    return { spotsMissing, compsMissing, total: spotsMissing + compsMissing };
+  }, [spots, companions]);
 
   function toggleTagFilter(t: string) {
     setActiveTags(prev => {
@@ -184,27 +136,33 @@ export default function Page() {
     setSpotModalOpen(true);
   }
 
-  function saveSpot() {
+  async function saveSpot() {
     const name = form.name.trim();
     const address = form.address.trim();
     if (!name || !address) { toast('이름과 주소는 필수'); return; }
+
+    const existing = editingId ? spots.find(x => x.id === editingId) : null;
+    let lat = existing?.lat;
+    let lng = existing?.lng;
+    if (!lat || !lng || (existing && existing.address !== address)) {
+      try {
+        const c = await geocode(address);
+        if (c) { lat = c.lat; lng = c.lng; }
+      } catch { /* ignore */ }
+    }
+
     const data: Spot = {
       id: editingId ?? uid(),
-      name,
-      region: form.region,
-      address,
-      tags: form.tags,
-      notes: form.notes.trim(),
+      name, region: form.region, address,
+      tags: form.tags, notes: form.notes.trim(),
+      lat, lng,
       updatedAt: Date.now(),
     };
-    setSpots(prev => {
-      if (editingId) {
-        return prev.map(x => x.id === editingId ? { ...x, ...data } : x);
-      }
-      return [data, ...prev];
-    });
+    setSpots(prev => editingId
+      ? prev.map(x => x.id === editingId ? { ...x, ...data } : x)
+      : [data, ...prev]);
     setSpotModalOpen(false);
-    toast(editingId ? '저장됨' : '추가됨');
+    toast(editingId ? '저장됨' : (lat ? '추가됨 (좌표 자동 입력)' : '추가됨 (좌표 미확인)'));
   }
 
   function deleteSpot() {
@@ -222,22 +180,59 @@ export default function Page() {
     }));
   }
 
-  function addCompanion() {
+  async function addCompanion() {
     const name = newComp.name.trim();
     const location = newComp.location.trim();
     if (!name || !location) { toast('이름과 출발지를 입력'); return; }
-    setCompanions(prev => [...prev, { id: 'c_' + uid(), name, location }]);
+    let lat: number | undefined;
+    let lng: number | undefined;
+    try {
+      const c = await geocode(location);
+      if (c) { lat = c.lat; lng = c.lng; }
+    } catch { /* ignore */ }
+    setCompanions(prev => [...prev, { id: 'c_' + uid(), name, location, lat, lng }]);
     setNewComp({ name: '', location: '' });
-    toast('추가됨');
+    toast(lat ? '추가됨 (좌표 자동 입력)' : '추가됨 (좌표 미확인)');
   }
 
   function updateCompanion(id: string, field: 'name' | 'location', value: string) {
-    setCompanions(prev => prev.map(c => c.id === id ? { ...c, [field]: value } : c));
+    setCompanions(prev => prev.map(c => {
+      if (c.id !== id) return c;
+      const next = { ...c, [field]: value };
+      if (field === 'location') { next.lat = undefined; next.lng = undefined; }
+      return next;
+    }));
   }
 
   function removeCompanion(id: string) {
     if (!confirm('삭제할까요?')) return;
     setCompanions(prev => prev.filter(x => x.id !== id));
+  }
+
+  async function geocodeMissing() {
+    setGeocoding(true);
+    try {
+      const newSpots = [...spots];
+      for (let i = 0; i < newSpots.length; i++) {
+        const s = newSpots[i];
+        if (spotCoords(s) || !s.address.trim()) continue;
+        const c = await geocode(s.address);
+        if (c) newSpots[i] = { ...s, lat: c.lat, lng: c.lng };
+      }
+      setSpots(newSpots);
+
+      const newComps = [...companions];
+      for (let i = 0; i < newComps.length; i++) {
+        const cp = newComps[i];
+        if (companionCoords(cp) || !cp.location.trim()) continue;
+        const c = await geocode(cp.location);
+        if (c) newComps[i] = { ...cp, lat: c.lat, lng: c.lng };
+      }
+      setCompanions(newComps);
+      toast('지오코딩 완료');
+    } finally {
+      setGeocoding(false);
+    }
   }
 
   function copyAddr(addr: string) {
@@ -303,11 +298,7 @@ export default function Page() {
   }
 
   if (!hydrated) {
-    return (
-      <header className="app">
-        <h1 className="title">노지 캠핑 스팟</h1>
-      </header>
-    );
+    return <header className="app"><h1 className="title">노지 캠핑 스팟</h1></header>;
   }
 
   return (
@@ -323,6 +314,25 @@ export default function Page() {
           value={searchQuery}
           onChange={e => setSearchQuery(e.target.value)}
         />
+        <div className="filter-row" style={{ marginTop: 4 }}>
+          <div
+            className={'chip' + (view === 'list' ? ' active' : '')}
+            onClick={() => setView('list')}
+          >📋 리스트</div>
+          <div
+            className={'chip' + (view === 'map' ? ' active' : '')}
+            onClick={() => setView('map')}
+          >🗺 지도</div>
+          {missingCoords.total > 0 && (
+            <div
+              className="chip"
+              style={{ borderColor: 'var(--warm)', color: 'var(--warm)' }}
+              onClick={geocoding ? undefined : geocodeMissing}
+            >
+              {geocoding ? '지오코딩 중…' : `좌표 없음 ${missingCoords.total}개 ↻`}
+            </div>
+          )}
+        </div>
         <div className="filter-row">
           {['전체', ...REGIONS].map(r => (
             <div
@@ -362,76 +372,127 @@ export default function Page() {
         </div>
       </header>
 
-      <main className="app">
-        {filteredSpots.length === 0 ? (
-          <div className="empty">
-            <p>{spots.length === 0 ? '등록된 스팟이 없어요' : '조건에 맞는 스팟이 없어요'}</p>
-            <p className="hint">
-              {spots.length === 0
-                ? '오른쪽 아래 + 버튼으로 추가하거나, 위에서 "샘플 추가"를 눌러 시작해보세요'
-                : '필터를 조정해 보세요'}
-            </p>
+      {view === 'map' ? (
+        <main className="app" style={{ padding: 0 }}>
+          <div style={{ height: 'calc(100vh - 360px)', minHeight: 360, position: 'relative' }}>
+            <MapView spots={filteredSpots} companions={companions} recommendedSpotIds={recommendedIds} />
           </div>
-        ) : (
-          filteredSpots.map(s => {
-            const m = mapLinks(s);
-            const showRoutes = openRoutesId === s.id;
-            return (
-              <div key={s.id} className="card">
-                <div className="card-head">
-                  <div>
-                    <div className="name">{s.name}</div>
-                    <div className="region">{s.region || '지역 미지정'}</div>
-                  </div>
-                  <button
-                    className="btn ghost"
-                    style={{ flex: '0 0 auto', padding: '6px 10px' }}
-                    onClick={() => openEditSpot(s.id)}
-                  >편집</button>
-                </div>
-                <div className="addr">{s.address}</div>
-                {s.tags.length > 0 && (
-                  <div className="tags">
-                    {s.tags.map(t => <span key={t} className="tag">#{t}</span>)}
-                  </div>
-                )}
-                {s.notes && <div className="notes">{s.notes}</div>}
-                <div className="actions">
-                  <a className="btn primary" href={m.kakao} target="_blank" rel="noopener noreferrer">카카오맵</a>
-                  <a className="btn" href={m.naver} target="_blank" rel="noopener noreferrer">네이버지도</a>
-                  <a className="btn" href={m.tmap}>T맵</a>
-                  {companions.length > 0 && (
-                    <button className="btn" onClick={() => setOpenRoutesId(showRoutes ? null : s.id)}>
-                      👥 길찾기
-                    </button>
-                  )}
-                  <button className="btn ghost" onClick={() => copyAddr(s.address)}>주소 복사</button>
-                </div>
-                {companions.length > 0 && showRoutes && (
-                  <div className="routes">
-                    <h4>출발지별 길찾기</h4>
-                    {companions.map(p => {
-                      const r = routeLinks(p.location, s.address);
-                      return (
-                        <div key={p.id} className="route-row">
-                          <div className="route-info">
-                            <span className="nm">{p.name}</span>
-                            <span className="lc">{p.location}</span>
-                          </div>
-                          <div className="route-btns">
-                            <a className="k" href={r.kakao} target="_blank" rel="noopener noreferrer">카카오</a>
-                            <a className="n" href={r.naver} target="_blank" rel="noopener noreferrer">네이버</a>
-                          </div>
+          <div style={{ padding: '12px 16px 100px' }}>
+            <h3 style={{ margin: '4px 0 8px', fontSize: 14, color: 'var(--muted)' }}>
+              👑 동행자 평균 거리 가까운 순
+            </h3>
+            {recommended.length === 0 ? (
+              <div className="empty"><p>좌표가 있는 스팟·동행자가 필요해요</p></div>
+            ) : (
+              recommended.slice(0, 5).map((r, i) => {
+                const s = r.spot;
+                const m = spotMapLinks(s);
+                return (
+                  <div key={s.id} className="card" style={i === 0 ? { borderColor: 'var(--accent)' } : undefined}>
+                    <div className="card-head">
+                      <div>
+                        <div className="name">{i === 0 && '👑 '}{s.name}</div>
+                        <div className="region">
+                          {s.region || '지역 미지정'} · 동행자 평균 <strong>{r.score.toFixed(1)}km</strong>
                         </div>
-                      );
-                    })}
+                      </div>
+                      <button className="btn ghost" style={{ flex: '0 0 auto', padding: '6px 10px' }} onClick={() => openEditSpot(s.id)}>편집</button>
+                    </div>
+                    <div className="addr">{s.address}</div>
+                    <div className="actions">
+                      <a className="btn primary" href={m.naver} target="_blank" rel="noopener noreferrer">네이버지도</a>
+                      <a className="btn" href={m.kakao} target="_blank" rel="noopener noreferrer">카카오맵</a>
+                      {companions.length > 0 && (
+                        <button className="btn" onClick={() => { setView('list'); setOpenRoutesId(s.id); }}>
+                          👥 길찾기 보기
+                        </button>
+                      )}
+                    </div>
                   </div>
-                )}
-              </div>
-            );
-          })
-        )}
-      </main>
+                );
+              })
+            )}
+          </div>
+        </main>
+      ) : (
+        <main className="app">
+          {filteredSpots.length === 0 ? (
+            <div className="empty">
+              <p>{spots.length === 0 ? '등록된 스팟이 없어요' : '조건에 맞는 스팟이 없어요'}</p>
+              <p className="hint">
+                {spots.length === 0
+                  ? '오른쪽 아래 + 버튼으로 추가하거나, 위에서 "샘플 추가"를 눌러 시작해보세요'
+                  : '필터를 조정해 보세요'}
+              </p>
+            </div>
+          ) : (
+            filteredSpots.map(s => {
+              const m = spotMapLinks(s);
+              const showRoutes = openRoutesId === s.id;
+              const sc = spotCoords(s);
+              const isRec = recommendedIds.includes(s.id);
+              return (
+                <div key={s.id} className="card" style={isRec ? { borderColor: 'var(--accent)' } : undefined}>
+                  <div className="card-head">
+                    <div>
+                      <div className="name">{recommendedIds[0] === s.id && '👑 '}{s.name}</div>
+                      <div className="region">{s.region || '지역 미지정'}</div>
+                    </div>
+                    <button className="btn ghost" style={{ flex: '0 0 auto', padding: '6px 10px' }} onClick={() => openEditSpot(s.id)}>편집</button>
+                  </div>
+                  <div className="addr">{s.address}</div>
+                  {s.tags.length > 0 && (
+                    <div className="tags">
+                      {s.tags.map(t => <span key={t} className="tag">#{t}</span>)}
+                    </div>
+                  )}
+                  {s.notes && <div className="notes">{s.notes}</div>}
+                  <div className="actions">
+                    <a className="btn primary" href={m.naver} target="_blank" rel="noopener noreferrer">네이버지도</a>
+                    <a className="btn" href={m.kakao} target="_blank" rel="noopener noreferrer">카카오맵</a>
+                    <a className="btn" href={m.tmap}>T맵</a>
+                    {companions.length > 0 && (
+                      <button className="btn" onClick={() => setOpenRoutesId(showRoutes ? null : s.id)}>
+                        👥 길찾기
+                      </button>
+                    )}
+                    <button className="btn ghost" onClick={() => copyAddr(s.address)}>주소 복사</button>
+                  </div>
+                  {companions.length > 0 && showRoutes && (
+                    <div className="routes">
+                      <h4>출발지별 길찾기</h4>
+                      {companions.map(p => {
+                        const from = { name: p.name, address: p.location, lat: p.lat, lng: p.lng };
+                        const to = { name: s.name, address: s.address, lat: sc?.lat, lng: sc?.lng };
+                        const naver = naverRouteLink(from, to);
+                        const kakao = kakaoRouteLink(from, to);
+                        const dist = (p.lat != null && p.lng != null && sc)
+                          ? distanceKm({ lat: p.lat, lng: p.lng }, sc).toFixed(0) + 'km'
+                          : null;
+                        return (
+                          <div key={p.id} className="route-row">
+                            <div className="route-info">
+                              <span className="nm">{p.name}</span>
+                              <span className="lc">
+                                {p.location}
+                                {dist && <span style={{ marginLeft: 6, color: 'var(--accent)' }}>· {dist}</span>}
+                              </span>
+                            </div>
+                            <div className="route-btns">
+                              <a className="n" href={naver} target="_blank" rel="noopener noreferrer">네이버</a>
+                              <a className="k" href={kakao} target="_blank" rel="noopener noreferrer">카카오</a>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            })
+          )}
+        </main>
+      )}
 
       <button className="fab" onClick={openAddSpot} aria-label="스팟 추가">+</button>
 
@@ -449,10 +510,7 @@ export default function Page() {
             </div>
             <div className="field">
               <label>지역</label>
-              <select
-                value={form.region}
-                onChange={e => setForm({ ...form, region: e.target.value })}
-              >
+              <select value={form.region} onChange={e => setForm({ ...form, region: e.target.value })}>
                 <option value="">선택</option>
                 {REGIONS.map(r => <option key={r}>{r}</option>)}
               </select>
@@ -462,8 +520,11 @@ export default function Page() {
               <input
                 value={form.address}
                 onChange={e => setForm({ ...form, address: e.target.value })}
-                placeholder="도로명 주소 또는 위도,경도"
+                placeholder="도로명 주소 또는 위도,경도 (예: 37.504,127.049)"
               />
+              <div style={{ fontSize: 11, color: 'var(--muted)', marginTop: 4 }}>
+                저장 시 자동 지오코딩 시도. 산속 주소는 "위도,경도" 직접 입력 권장.
+              </div>
             </div>
             <div className="field">
               <label>특징 (탭하여 선택)</label>
@@ -478,7 +539,7 @@ export default function Page() {
               </div>
             </div>
             <div className="field">
-              <label>메모 (주차·물·진입로 상태·주의사항)</label>
+              <label>메모</label>
               <textarea
                 value={form.notes}
                 onChange={e => setForm({ ...form, notes: e.target.value })}
@@ -507,16 +568,8 @@ export default function Page() {
               {companions.map(p => (
                 <div key={p.id} className="companion-item">
                   <div className="info">
-                    <input
-                      className="nm"
-                      value={p.name}
-                      onChange={e => updateCompanion(p.id, 'name', e.target.value)}
-                    />
-                    <input
-                      className="lc"
-                      value={p.location}
-                      onChange={e => updateCompanion(p.id, 'location', e.target.value)}
-                    />
+                    <input className="nm" value={p.name} onChange={e => updateCompanion(p.id, 'name', e.target.value)} />
+                    <input className="lc" value={p.location} onChange={e => updateCompanion(p.id, 'location', e.target.value)} />
                   </div>
                   <button className="btn danger" onClick={() => removeCompanion(p.id)}>삭제</button>
                 </div>
@@ -525,19 +578,11 @@ export default function Page() {
             <h2 style={{ fontSize: 14, marginTop: 14 }}>새 동행자 추가</h2>
             <div className="field">
               <label>이름</label>
-              <input
-                value={newComp.name}
-                onChange={e => setNewComp({ ...newComp, name: e.target.value })}
-                placeholder="예: 종범"
-              />
+              <input value={newComp.name} onChange={e => setNewComp({ ...newComp, name: e.target.value })} placeholder="예: 종범" />
             </div>
             <div className="field">
               <label>출발지 (역·지명·주소)</label>
-              <input
-                value={newComp.location}
-                onChange={e => setNewComp({ ...newComp, location: e.target.value })}
-                placeholder="예: 선릉역"
-              />
+              <input value={newComp.location} onChange={e => setNewComp({ ...newComp, location: e.target.value })} placeholder="예: 선릉역" />
             </div>
             <div className="modal-actions">
               <button className="btn ghost" onClick={() => setCompModalOpen(false)}>닫기</button>
